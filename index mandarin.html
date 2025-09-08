@@ -1,0 +1,790 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
+
+// Data tema pembelajaran
+const themes = [
+    "Sekolah", "Rumah", "Keluarga", "Anggota Tubuh", "Warna",
+    "Angka & Waktu", "Hari & Bulan", "Pakaian", "Makanan & Minuman", "Buah",
+    "Sayuran", "Dapur", "Pasar / Belanja", "Restoran", "Hobi & Olahraga",
+    "Musik & Alat Musik", "Binatang", "Transportasi", "Perjalanan & Pariwisata", "Hotel & Penginapan",
+    "Uang & Belanja", "Perbankan",
+    "Pekerjaan & Profesi", "Kantor", "Teknologi", "Media Sosial", "Elektronik",
+    "Kesehatan", "Rumah Sakit & Dokter", "Universitas", "Perpustakaan", "Bioskop & Film",
+    "Lagu & Musik", "Perasaan & Emosi", "Cuaca & Musim", "Alam", "Pertanian",
+    "Hewan Laut", "Hewan Darat", "Hewan Udara", "Festival & Hari Raya", "Agama & Tempat Ibadah",
+    "Pemerintahan", "Saham & Ekonomi", "Toko", "Pabrik & Industri", "Kosmetik & Skincare",
+    "Bangunan & Konstruksi", "Alat Berat & Mesin", "Percakapan Sehari-hari"
+];
+
+const App = () => {
+    // State untuk mengontrol tampilan aplikasi: 'login', 'landing', 'learning', atau 'fail'
+    const [appState, setAppState] = useState('login');
+    
+    // State untuk login
+    const [code, setCode] = useState('');
+    const [loginMessage, setLoginMessage] = useState('');
+    
+    // State untuk input dan tema yang dipilih
+    const [selectedThemeInput, setSelectedThemeInput] = useState('');
+    const [selectedTheme, setSelectedTheme] = useState(null);
+    const [difficulty, setDifficulty] = useState('Pemula'); // 'Pemula', 'Menengah', 'Lanjutan', or 'Super'
+    
+    // State untuk konten yang dihasilkan dari API
+    const [generatedContent, setGeneratedContent] = useState(null);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState(null);
+    
+    // State untuk audio
+    const [audioLoading, setAudioLoading] = useState(false);
+    const [playingAudio, setPlayingAudio] = useState(null);
+    
+    // State untuk modal notifikasi
+    const [showModal, setShowModal] = useState(false);
+    const [modalMessage, setModalMessage] = useState('');
+
+    // State untuk Firebase
+    const [auth, setAuth] = useState(null);
+    const [db, setDb] = useState(null);
+    const [userId, setUserId] = useState(null);
+
+    // Ref untuk menargetkan elemen konten
+    const contentRef = useRef(null);
+
+    // Effect hook untuk inisialisasi Firebase dan autentikasi
+    useEffect(() => {
+        let firebaseApp;
+        try {
+            const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+            if (firebaseConfig) {
+                firebaseApp = initializeApp(firebaseConfig);
+                const authInstance = getAuth(firebaseApp);
+                const dbInstance = getFirestore(firebaseApp);
+                setAuth(authInstance);
+                setDb(dbInstance);
+
+                // Mendengarkan perubahan status autentikasi
+                const unsubscribe = onAuthStateChanged(authInstance, async (user) => {
+                    if (!user) {
+                        try {
+                            const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+                            if (initialAuthToken) {
+                                await signInWithCustomToken(authInstance, initialAuthToken);
+                            } else {
+                                await signInAnonymously(authInstance);
+                            }
+                        } catch (e) {
+                            console.error("Firebase Auth Error:", e);
+                            setError("Gagal melakukan autentikasi dengan Firebase.");
+                        }
+                    }
+                    // Menggunakan UID jika ada, atau membuat ID acak
+                    setUserId(authInstance.currentUser?.uid || crypto.randomUUID());
+                });
+                return () => unsubscribe(); // Cleanup listener
+            } else {
+                setError("Firebase config tidak ditemukan.");
+            }
+        } catch (e) {
+            console.error("Error initializing Firebase:", e);
+            setError("Gagal menginisialisasi Firebase.");
+        }
+    }, []);
+
+    // Handler untuk login
+    const handleLogin = () => {
+        const correctCode = "168168";
+        if (code === correctCode) {
+            setAppState('landing');
+            setLoginMessage('');
+        } else {
+            setLoginMessage('Anda harus banyak belajar agar pintar!');
+            setAppState('fail');
+        }
+    };
+
+    // Handler untuk pemilihan tema berdasarkan input (nomor atau nama)
+    const handleThemeSelection = (input) => {
+        const num = parseInt(input);
+        if (!isNaN(num) && num >= 1 && num <= themes.length) {
+            setSelectedTheme({ id: num, title: themes[num - 1] });
+        } else {
+            const foundTheme = themes.find(theme => theme.toLowerCase() === input.toLowerCase());
+            if (foundTheme) {
+                setSelectedTheme({ id: themes.indexOf(foundTheme) + 1, title: foundTheme });
+            } else {
+                setSelectedTheme(null);
+                setError("Nomor atau nama tema tidak valid.");
+            }
+        }
+        setSelectedThemeInput(input);
+    };
+
+    // Fungsi untuk memanggil API Gemini dan menghasilkan konten
+    const generateMandarinContent = async () => {
+        if (!selectedTheme) {
+            setError("Mohon pilih tema terlebih dahulu.");
+            return;
+        }
+
+        setLoading(true);
+        setError(null);
+        setGeneratedContent(null);
+
+        let vocabCount;
+        let dialogLength;
+        let storyLength;
+
+        // Menentukan jumlah kosakata dan deskripsi dialog & cerita berdasarkan tingkat kesulitan
+        switch (difficulty) {
+            case 'Pemula':
+                vocabCount = 10;
+                dialogLength = 'sangat sederhana, 5 dialog';
+                storyLength = 'sangat singkat, sekitar 30 kata';
+                break;
+            case 'Menengah':
+                vocabCount = 20;
+                dialogLength = 'lebih panjang, 10 dialog';
+                storyLength = 'sedikit lebih panjang, sekitar 60 kata';
+                break;
+            case 'Lanjutan':
+                vocabCount = 30;
+                dialogLength = 'sangat panjang, 15 dialog';
+                storyLength = 'cukup panjang, sekitar 100 kata';
+                break;
+            case 'Super':
+                vocabCount = 50;
+                dialogLength = 'seperti percakapan sungguhan yang sangat panjang, 20 dialog';
+                storyLength = 'panjang sekali, sekitar 200 kata';
+                break;
+            default:
+                vocabCount = 10;
+                dialogLength = 'sangat sederhana, 5 dialog';
+                storyLength = 'sangat singkat, sekitar 30 kata';
+        }
+
+        // Prompt untuk Gemini API
+        const prompt = `
+            Sebagai "Guru Mandarin Anak", buatkan materi belajar bahasa Mandarin untuk anak-anak dengan tema "${selectedTheme.title}" (Tema nomor ${selectedTheme.id}).
+            Tingkat kesulitan adalah "${difficulty}".
+
+            Sertakan:
+            1. Kosakata (${vocabCount} kata) dengan format: Indonesia, Hanzi Sederhana, Hanzi Tradisional, Pīnyīn. Pastikan Hanzi Sederhana dan Tradisional selalu ada.
+            2. Percakapan / Dialog Praktis (${dialogLength}) dengan format: Indonesia, Hanzi Sederhana, Hanzi Tradisional, Pīnyīn. Pastikan Hanzi Sederhana dan Tradisional selalu ada.
+            3. Sebuah cerita pendek atau bacaan (${storyLength}) yang menggunakan kosakata dan kalimat dari materi yang dibuat di atas. Berikan cerita ini dalam format Indonesia, Hanzi Sederhana, Hanzi Tradisional, dan Pīnyīn.
+
+            Berikan respons dalam format JSON dengan schema berikut:
+        `;
+
+        // Schema JSON untuk respons API
+        const responseSchema = {
+            type: "OBJECT",
+            properties: {
+                themeTitle: { "type": "STRING" },
+                vocabulary: {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "id": { "type": "NUMBER" },
+                            "indonesia": { "type": "STRING" },
+                            "hanziSimplified": { "type": "STRING" },
+                            "hanziTraditional": { "type": "STRING" },
+                            "pinyin": { "type": "STRING" }
+                        },
+                        "required": ["id", "indonesia", "hanziSimplified", "hanziTraditional", "pinyin"]
+                    }
+                },
+                dialogs: {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "indonesia": { "type": "STRING" },
+                            "hanziSimplified": { "type": "STRING" },
+                            "hanziTraditional": { "type": "STRING" },
+                            "pinyin": { "type": "STRING" }
+                        },
+                        "required": ["indonesia", "hanziSimplified", "hanziTraditional", "pinyin"]
+                    }
+                },
+                story: { 
+                    "type": "OBJECT",
+                    "properties": {
+                        "indonesia": { "type": "STRING" },
+                        "hanziSimplified": { "type": "STRING" },
+                        "hanziTraditional": { "type": "STRING" },
+                        "pinyin": { "type": "STRING" }
+                    },
+                    "required": ["indonesia", "hanziSimplified", "hanziTraditional", "pinyin"]
+                }
+            },
+            "required": ["themeTitle", "vocabulary", "dialogs", "story"]
+        };
+
+        let chatHistory = [];
+        chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+        const payload = {
+            contents: chatHistory,
+            generationConfig: {
+                responseMimeType: "application/json",
+                responseSchema: responseSchema
+            }
+        };
+
+        const apiKey = ""; // Canvas akan menyediakan kunci API saat runtime
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                const errorData = await response.json();
+                throw new Error(`API call failed: ${response.status} - ${errorData.error?.message || 'Unknown error'}`);
+            }
+
+            const result = await response.json();
+            const jsonString = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+            if (!jsonString) {
+                throw new Error("Respon dari LLM kosong atau tidak sesuai format yang diharapkan.");
+            }
+            
+            let parsedContent;
+            try {
+                parsedContent = JSON.parse(jsonString);
+            } catch (parseError) {
+                console.error("Error parsing JSON:", parseError);
+                throw new Error("Respon dari LLM tidak dapat diuraikan. Mohon coba lagi.");
+            }
+            
+            setGeneratedContent(parsedContent);
+
+        } catch (e) {
+            console.error("Error generating content:", e);
+            setError(`Gagal membuat materi: ${e.message}`);
+        } finally {
+            setLoading(false);
+        }
+    };
+    
+    // Fungsi untuk menyalin konten ke clipboard
+    const handleCopyToClipboard = () => {
+        if (!generatedContent) {
+            setModalMessage("Tidak ada konten yang dapat disalin.");
+            setShowModal(true);
+            return;
+        }
+
+        let clipboardText = '';
+
+        // Format kosakata
+        clipboardText += `# Tema: ${generatedContent.themeTitle}\n\n`;
+        clipboardText += `## Kosakata\n\n`;
+        generatedContent.vocabulary.forEach(vocab => {
+            clipboardText += `- Indonesia: ${vocab.indonesia}\n`;
+            clipboardText += `  Hanzi Sederhana: ${vocab.hanziSimplified}\n`;
+            clipboardText += `  Hanzi Tradisional: ${vocab.hanziTraditional}\n`;
+            clipboardText += `  Pinyin: ${vocab.pinyin}\n\n`;
+        });
+
+        // Format percakapan
+        clipboardText += `## Percakapan Praktis\n\n`;
+        generatedContent.dialogs.forEach((dialog, index) => {
+            clipboardText += `${index + 1}) Indonesia: ${dialog.indonesia}\n`;
+            clipboardText += `   Hanzi Sederhana: ${dialog.hanziSimplified}\n`;
+            clipboardText += `   Hanzi Tradisional: ${dialog.hanziTraditional}\n`;
+            clipboardText += `   Pinyin: ${dialog.pinyin}\n\n`;
+        });
+
+        // Format cerita
+        clipboardText += `## Buku Cerita\n\n`;
+        clipboardText += `Teks Indonesia:\n${generatedContent.story.indonesia}\n\n`;
+        clipboardText += `Hanzi Sederhana:\n${generatedContent.story.hanziSimplified}\n\n`;
+        clipboardText += `Hanzi Tradisional:\n${generatedContent.story.hanziTraditional}\n\n`;
+        clipboardText += `Pinyin:\n${generatedContent.story.pinyin}\n\n`;
+
+        // Menggunakan document.execCommand untuk menyalin teks ke clipboard
+        const tempTextArea = document.createElement('textarea');
+        tempTextArea.value = clipboardText;
+        document.body.appendChild(tempTextArea);
+        tempTextArea.select();
+        try {
+            document.execCommand('copy');
+            setModalMessage('Konten berhasil disalin ke papan klip!');
+            setShowModal(true);
+        } catch (err) {
+            console.error('Gagal menyalin:', err);
+            setModalMessage('Gagal menyalin konten. Silakan coba lagi.');
+            setShowModal(true);
+        }
+        document.body.removeChild(tempTextArea);
+    };
+
+    // Fungsi helper untuk mengubah base64 menjadi ArrayBuffer
+    const base64ToArrayBuffer = (base64) => {
+        const binaryString = window.atob(base64);
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+        }
+        return bytes.buffer;
+    };
+    
+    // Fungsi helper untuk membuat file WAV dari data PCM
+    const pcmToWav = (pcmData, sampleRate) => {
+        const numChannels = 1;
+        const bitsPerSample = 16;
+        const byteRate = sampleRate * numChannels * bitsPerSample / 8;
+        const blockAlign = numChannels * bitsPerSample / 8;
+        
+        const buffer = new ArrayBuffer(44 + pcmData.length * 2);
+        const view = new DataView(buffer);
+        
+        // RIFF chunk
+        writeString(view, 0, 'RIFF');
+        view.setUint32(4, 36 + pcmData.length * 2, true);
+        writeString(view, 8, 'WAVE');
+        
+        // fmt chunk
+        writeString(view, 12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, numChannels, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, byteRate, true);
+        view.setUint16(32, blockAlign, true);
+        view.setUint16(34, bitsPerSample, true);
+        
+        // data chunk
+        writeString(view, 36, 'data');
+        view.setUint32(40, pcmData.length * 2, true);
+        
+        // Menulis data PCM
+        for (let i = 0; i < pcmData.length; i++) {
+            view.setInt16(44 + i * 2, pcmData[i], true);
+        }
+        
+        return new Blob([view], { type: 'audio/wav' });
+    };
+
+    // Fungsi helper untuk menulis string ke DataView
+    const writeString = (view, offset, string) => {
+        for (let i = 0; i < string.length; i++) {
+            view.setUint8(offset + i, string.charCodeAt(i));
+        }
+    };
+
+    // Fungsi untuk memanggil TTS API dan memutar audio
+    const handleTextToSpeech = async (text, languageCode = 'zh-CN', voiceName = 'Kore') => {
+        setAudioLoading(true);
+        if (playingAudio) {
+            playingAudio.pause();
+            setPlayingAudio(null);
+        }
+
+        const prompt = `Say this in a clear Mandarin voice: "${text}"`;
+        const payload = {
+            contents: [{
+                parts: [{ text: prompt }]
+            }],
+            generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                    voiceConfig: {
+                        prebuiltVoiceConfig: { voiceName: voiceName }
+                    },
+                    languageCode: languageCode
+                }
+            },
+            model: "gemini-2.5-flash-preview-tts"
+        };
+        const apiKey = "";
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+
+        try {
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const result = await response.json();
+            const part = result?.candidates?.[0]?.content?.parts?.[0];
+            const audioData = part?.inlineData?.data;
+            const mimeType = part?.inlineData?.mimeType;
+
+            if (audioData && mimeType && mimeType.startsWith("audio/")) {
+                const sampleRate = parseInt(mimeType.match(/rate=(\d+)/)[1], 10);
+                const pcmData = base64ToArrayBuffer(audioData);
+                const pcm16 = new Int16Array(pcmData);
+                const wavBlob = pcmToWav(pcm16, sampleRate);
+                const audioUrl = URL.createObjectURL(wavBlob);
+                
+                const newAudio = new Audio(audioUrl);
+                newAudio.play();
+                setPlayingAudio(newAudio);
+                
+                newAudio.onended = () => {
+                    setPlayingAudio(null);
+                };
+            } else {
+                console.error("Gagal mendapatkan data audio dari API.");
+            }
+        } catch (e) {
+            console.error("Error generating audio:", e);
+        } finally {
+            setAudioLoading(false);
+        }
+    };
+    
+    // Fungsi untuk merender tampilan berdasarkan state
+    const renderContent = () => {
+        // Tampilan halaman login
+        if (appState === 'login') {
+            return (
+                <div className="flex flex-col items-center justify-center min-h-screen bg-gradient-to-br from-blue-50 to-purple-100 p-4 text-gray-800">
+                    <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-10 text-center border border-gray-100 w-full max-w-md">
+                        <h1 className="text-3xl md:text-4xl font-extrabold text-indigo-700 mb-4">
+                            Masukkan Kode Rahasia
+                        </h1>
+                        <p className="text-lg md:text-xl text-gray-600 mb-6">
+                            Untuk masuk ke aplikasi, sila masukkan kod.
+                        </p>
+                        <input
+                            type="password"
+                            className="shadow-sm appearance-none border rounded-xl w-full py-2 px-4 mb-4 text-center text-gray-700 leading-tight focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all duration-300"
+                            value={code}
+                            onChange={(e) => setCode(e.target.value)}
+                            placeholder="Masukkan kode di sini"
+                        />
+                        <button
+                            onClick={handleLogin}
+                            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-xl shadow-lg focus:outline-none focus:ring-4 focus:ring-blue-300 transition-all duration-300 ease-in-out transform hover:scale-105"
+                        >
+                            Masuk
+                        </button>
+                        {loginMessage && (
+                            <p className="text-red-500 text-sm mt-4 font-semibold">{loginMessage}</p>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        // Tampilan halaman sambutan
+        if (appState === 'landing') {
+            return (
+                <div className="flex flex-col items-center justify-center min-h-screen bg-gradient-to-br from-blue-50 to-purple-100 p-4 text-gray-800">
+                    <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-10 text-center border border-gray-100">
+                        <h1 className="text-3xl md:text-4xl font-extrabold text-indigo-700 mb-4">
+                            Mau Jadi Pintar Mandarin?
+                        </h1>
+                        <p className="text-lg md:text-xl text-gray-600 mb-6">
+                            Ayo mulai belajar dengan serius!
+                        </p>
+                        <div className="flex flex-col sm:flex-row gap-4 justify-center">
+                            <button
+                                onClick={() => setAppState('learning')}
+                                className="bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-8 rounded-full shadow-lg transition-all duration-300 ease-in-out transform hover:scale-105"
+                            >
+                                Klik Tombol Pintar! ✨
+                            </button>
+                            <button
+                                onClick={() => setAppState('fail')}
+                                className="bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-8 rounded-full shadow-lg transition-all duration-300 ease-in-out transform hover:scale-105"
+                            >
+                                Klik Tombol Bodoh! 🤷‍♀️
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // Tampilan jika memilih 'bodoh'
+        if (appState === 'fail') {
+            return (
+                <div className="flex flex-col items-center justify-center min-h-screen bg-gradient-to-br from-red-50 to-pink-100 p-4 text-gray-800">
+                    <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-10 text-center border border-gray-100">
+                        <h1 className="text-3xl md:text-4xl font-extrabold text-red-700 mb-4">
+                            Wah! 🤔
+                        </h1>
+                        <p className="text-xl md:text-2xl text-gray-600 mb-6 font-semibold">
+                            Anda harus lebih banyak belajar agar pintar!
+                        </p>
+                        <button
+                            onClick={() => setAppState('login')}
+                            className="bg-gray-400 hover:bg-gray-500 text-white font-bold py-3 px-8 rounded-full shadow-lg transition-all duration-300 ease-in-out transform hover:scale-105"
+                        >
+                            Kembali
+                        </button>
+                    </div>
+                </div>
+            );
+        }
+
+        // Tampilan utama aplikasi belajar mandarin
+        if (appState === 'learning') {
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-blue-50 to-purple-100 p-4 font-sans text-gray-800 flex flex-col items-center">
+                    {/* Header / Welcome Section */}
+                    <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-8 mb-8 w-full max-w-4xl text-center border border-gray-100">
+                        <h1 className="text-3xl md:text-4xl font-extrabold text-indigo-700 mb-2 animate-fade-in">👋 Halo, Selamat Datang!</h1>
+                        <p className="text-lg md:text-xl text-gray-600">Mari belajar bahasa Mandarin dengan menyenangkan. Pilih tema dan tingkat kesulitanmu!</p>
+                        {userId && (
+                            <p className="text-xs text-gray-400 mt-2">
+                                User ID: <span className="font-mono text-xs">{userId}</span>
+                            </p>
+                        )}
+                    </div>
+
+                    {/* Main Controls Section */}
+                    <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-8 mb-8 w-full max-w-4xl border border-gray-100">
+                        <h2 className="text-2xl font-bold text-indigo-600 mb-4">Pilih Tema & Tingkat Kesulitan:</h2>
+                        
+                        {/* Theme Selection */}
+                        <div className="mb-6">
+                            <label htmlFor="themeInput" className="block text-gray-700 text-sm font-bold mb-2">
+                                Masukkan Nomor Tema (1-50) atau Nama Tema:
+                            </label>
+                            <input
+                                id="themeInput"
+                                type="text"
+                                className="shadow-sm appearance-none border rounded-xl w-full py-2 px-4 text-gray-700 leading-tight focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all duration-300"
+                                value={selectedThemeInput}
+                                onChange={(e) => handleThemeSelection(e.target.value)}
+                                placeholder="Contoh: 1 atau Sekolah"
+                            />
+                            {selectedTheme && (
+                                <p className="text-green-600 text-sm mt-2 font-semibold">
+                                    Tema Terpilih: #{selectedTheme.id} - {selectedTheme.title}
+                                </p>
+                            )}
+                            {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
+                        </div>
+
+                        {/* Difficulty Selection */}
+                        <div className="mb-8">
+                            <span className="block text-gray-700 text-sm font-bold mb-2">Tingkat Kesulitan:</span>
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-2">
+                                {['Pemula', 'Menengah', 'Lanjutan', 'Super'].map((level) => (
+                                    <button
+                                        key={level}
+                                        onClick={() => setDifficulty(level)}
+                                        className={`
+                                            py-2 px-4 rounded-full font-semibold transition-all duration-300
+                                            ${difficulty === level
+                                                ? 'bg-indigo-600 text-white shadow-lg transform scale-105'
+                                                : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                                            }
+                                        `}
+                                    >
+                                        {level}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Generate Button */}
+                        <button
+                            onClick={generateMandarinContent}
+                            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-xl shadow-lg focus:outline-none focus:ring-4 focus:ring-blue-300 transition-all duration-300 ease-in-out transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                            disabled={loading || !selectedTheme}
+                        >
+                            {loading ? (
+                                <div className="flex items-center justify-center">
+                                    <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                    </svg>
+                                    Membuat Materi...
+                                </div>
+                            ) : 'Mulai Belajar! 🚀'}
+                        </button>
+                    </div>
+
+                    {/* List of Themes */}
+                    <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-8 mb-8 w-full max-w-4xl border border-gray-100">
+                        <h2 className="text-2xl font-bold text-indigo-600 mb-4">Daftar Tema:</h2>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 lg:gap-3 text-gray-700">
+                            {themes.map((theme, index) => (
+                                <span key={index} className="px-3 py-1 bg-blue-50 text-blue-700 rounded-lg text-sm font-medium">
+                                    {index + 1}. {theme}
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* Generated Content Display */}
+                    {generatedContent && (
+                        <div className="bg-white rounded-3xl shadow-2xl p-6 md:p-8 mb-8 w-full max-w-4xl border border-gray-100">
+                            {/* Konten yang akan diekspor */}
+                            <div ref={contentRef}>
+                                <h1 className="text-3xl md:text-4xl font-extrabold text-indigo-800 mb-6 text-center">
+                                    <span className="block text-base font-semibold text-gray-500">Tema #{selectedTheme.id}</span>
+                                    {generatedContent.themeTitle}
+                                </h1>
+
+                                {/* Vocabulary Section */}
+                                <div className="mb-8">
+                                    <h2 className="text-2xl font-bold text-blue-700 mb-4">📚 Kosakata</h2>
+                                    <div className="overflow-x-auto rounded-xl">
+                                        <table className="min-w-full divide-y divide-gray-200">
+                                            <thead className="bg-blue-100">
+                                                <tr>
+                                                    <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-gray-600 uppercase">No</th>
+                                                    <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-gray-600 uppercase">Indonesia</th>
+                                                    <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-gray-600 uppercase">Hanzi Sederhana</th>
+                                                    <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-gray-600 uppercase">Hanzi Tradisional</th>
+                                                    <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-gray-600 uppercase">Pīnyīn</th>
+                                                    <th scope="col" className="px-4 py-3 text-left text-xs font-medium text-gray-600 uppercase">Dengar</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="bg-white divide-y divide-gray-200">
+                                                {generatedContent.vocabulary.map((vocab, index) => (
+                                                    <tr key={index} className="hover:bg-gray-50 transition-colors duration-200">
+                                                        <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">{index + 1}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{vocab.indonesia}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-lg font-semibold text-indigo-700">{vocab.hanziSimplified}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-lg font-semibold text-indigo-700">{vocab.hanziTraditional}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-600">{vocab.pinyin}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-sm text-center">
+                                                            <button onClick={() => handleTextToSpeech(vocab.hanziSimplified)} className="p-1 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors duration-200">
+                                                                {audioLoading ? (
+                                                                    <div className="animate-spin h-4 w-4 text-blue-600">
+                                                                        <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.75V2.25M4.75 12h-2.5M19.25 12h2.5M12 19.25v2.5M6 6l-1.5 1.5M18 18l1.5 1.5M6 18l-1.5-1.5M18 6l1.5-1.5"/>
+                                                                        </svg>
+                                                                    </div>
+                                                                ) : (
+                                                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" className="w-5 h-5 text-blue-600">
+                                                                        <path strokeLinecap="round" strokeLinejoin="round" d="M19.114 5.617a2.25 2.25 0 0 1-.582 4.487m-9.75-2.298a2.25 2.25 0 0 1 4.487-.582m4.487 4.487a2.25 2.25 0 0 1-4.487-.582m-4.487-4.487a2.25 2.25 0 0 1-.582 4.487M19.114 5.617a2.25 2.25 0 0 1-4.487-.582m4.487-.582a2.25 2.25 0 0 1 .582 4.487m-9.75 2.298a2.25 2.25 0 0 1-4.487-.582m4.487-.582a2.25 2.25 0 0 1 .582 4.487M6 12a6 6 0 0 1 6-6a6 6 0 0 1 6 6a6 6 0 0 1-6 6a6 6 0 0 1-6-6Z" />
+                                                                    </svg>
+                                                                )}
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                {/* Dialogs Section */}
+                                <div className="mb-8">
+                                    <h2 className="text-2xl font-bold text-blue-700 mb-4">🗣️ Percakapan Praktis</h2>
+                                    <div className="space-y-4">
+                                        {generatedContent.dialogs.map((dialog, index) => (
+                                            <div key={index} className="bg-blue-50 p-4 rounded-2xl shadow-sm border border-blue-200">
+                                                <p className="text-gray-800 text-base font-medium">{index + 1}) {dialog.indonesia}</p>
+                                                <div className="flex items-center gap-2">
+                                                    <p className="text-xl font-bold text-indigo-700 mt-2">{dialog.hanziSimplified}</p>
+                                                    <button onClick={() => handleTextToSpeech(dialog.hanziSimplified)} className="mt-2 p-1 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors duration-200">
+                                                        {audioLoading ? (
+                                                             <div className="animate-spin h-4 w-4 text-blue-600">
+                                                                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.75V2.25M4.75 12h-2.5M19.25 12h2.5M12 19.25v2.5M6 6l-1.5 1.5M18 18l1.5 1.5M6 18l-1.5-1.5M18 6l1.5-1.5"/>
+                                                                 </svg>
+                                                             </div>
+                                                        ) : (
+                                                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" className="w-5 h-5 text-blue-600">
+                                                                <path strokeLinecap="round" strokeLinejoin="round" d="M19.114 5.617a2.25 2.25 0 0 1-.582 4.487m-9.75-2.298a2.25 2.25 0 0 1 4.487-.582m4.487 4.487a2.25 2.25 0 0 1-4.487-.582m-4.487-4.487a2.25 2.25 0 0 1-.582 4.487M19.114 5.617a2.25 2.25 0 0 1-4.487-.582m4.487-.582a2.25 2.25 0 0 1 .582 4.487m-9.75 2.298a2.25 2.25 0 0 1-4.487-.582m4.487-.582a2.25 2.25 0 0 1 .582 4.487M6 12a6 6 0 0 1 6-6a6 6 0 0 1 6 6a6 6 0 0 1-6 6a6 6 0 0 1-6-6Z" />
+                                                            </svg>
+                                                        )}
+                                                    </button>
+                                                </div>
+                                                <p className="text-xl font-bold text-indigo-700">{dialog.hanziTraditional}</p>
+                                                <p className="text-sm text-gray-600 font-mono mt-1">{dialog.pinyin}</p>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                                
+                                {/* Story Section */}
+                                <div className="mb-8">
+                                    <h2 className="text-2xl font-bold text-blue-700 mb-4">📖 Buku Cerita</h2>
+                                    <div className="bg-blue-50 p-4 rounded-2xl shadow-sm border border-blue-200">
+                                        <p className="whitespace-pre-wrap text-base text-gray-800 font-sans font-semibold">Teks Indonesia:</p>
+                                        <p className="whitespace-pre-wrap text-base text-gray-800 font-sans mb-4">{generatedContent.story.indonesia}</p>
+                                        <p className="whitespace-pre-wrap text-base text-gray-800 font-sans font-semibold">Hanzi Sederhana:</p>
+                                        <div className="flex items-center gap-2">
+                                             <p className="whitespace-pre-wrap text-xl font-bold text-indigo-700 mb-4">{generatedContent.story.hanziSimplified}</p>
+                                             <button onClick={() => handleTextToSpeech(generatedContent.story.hanziSimplified)} className="mt-2 p-1 rounded-full bg-blue-100 hover:bg-blue-200 transition-colors duration-200">
+                                                 {audioLoading ? (
+                                                      <div className="animate-spin h-4 w-4 text-blue-600">
+                                                          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4.75V2.25M4.75 12h-2.5M19.25 12h2.5M12 19.25v2.5M6 6l-1.5 1.5M18 18l1.5 1.5M6 18l-1.5-1.5M18 6l1.5-1.5"/>
+                                                          </svg>
+                                                      </div>
+                                                 ) : (
+                                                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" className="w-5 h-5 text-blue-600">
+                                                         <path strokeLinecap="round" strokeLinejoin="round" d="M19.114 5.617a2.25 2.25 0 0 1-.582 4.487m-9.75-2.298a2.25 2.25 0 0 1 4.487-.582m4.487 4.487a2.25 2.25 0 0 1-4.487-.582m-4.487-4.487a2.25 2.25 0 0 1-.582 4.487M19.114 5.617a2.25 2.25 0 0 1-4.487-.582m4.487-.582a2.25 2.25 0 0 1 .582 4.487m-9.75 2.298a2.25 2.25 0 0 1-4.487-.582m4.487-.582a2.25 2.25 0 0 1 .582 4.487M6 12a6 6 0 0 1 6-6a6 6 0 0 1 6 6a6 6 0 0 1-6 6a6 6 0 0 1-6-6Z" />
+                                                     </svg>
+                                                 )}
+                                             </button>
+                                        </div>
+                                        <p className="whitespace-pre-wrap text-base text-gray-800 font-sans font-semibold">Hanzi Tradisional:</p>
+                                        <p className="whitespace-pre-wrap text-xl font-bold text-indigo-700 mb-4">{generatedContent.story.hanziTraditional}</p>
+                                        <p className="whitespace-pre-wrap text-base text-gray-800 font-sans font-semibold">Pīnyīn:</p>
+                                        <p className="whitespace-pre-wrap text-base text-gray-600 font-mono">{generatedContent.story.pinyin}</p>
+                                    </div>
+                                </div>
+                            </div>
+                            {/* Tombol Clipboard */}
+                            <div className="flex flex-col md:flex-row gap-4">
+                                <button
+                                    onClick={handleCopyToClipboard}
+                                    className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-6 rounded-xl shadow-lg focus:outline-none focus:ring-4 focus:ring-green-300 transition-all duration-300 ease-in-out transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                                    disabled={!generatedContent || loading}
+                                >
+                                    📋 Salin ke Papan Klip
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+    };
+
+    return (
+        <div className="flex flex-col min-h-screen">
+            <style>
+                {`
+                @keyframes fade-in {
+                    from { opacity: 0; transform: translateY(-10px); }
+                    to { opacity: 1; transform: translateY(0); }
+                }
+                .animate-fade-in {
+                    animation: fade-in 0.5s ease-out;
+                }
+                `}
+            </style>
+            {renderContent()}
+
+            {/* Modal untuk notifikasi salin */}
+            {showModal && (
+                <div className="fixed inset-0 bg-gray-600 bg-opacity-50 flex items-center justify-center p-4 z-50">
+                    <div className="bg-white rounded-2xl shadow-2xl p-6 text-center max-w-sm w-full">
+                        <p className="text-gray-800 text-lg font-semibold mb-4">{modalMessage}</p>
+                        <button
+                            onClick={() => setShowModal(false)}
+                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded-full"
+                        >
+                            Tutup
+                        </button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+export default App;
